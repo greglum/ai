@@ -2156,6 +2156,16 @@ export abstract class OpenAIBaseResponsesTextAdapter<
           }
         }
 
+        // A streamed refusal opens with an empty part, which already holds a
+        // refusal error. Fill in its words when they are complete.
+        if (chunk.type === 'response.refusal.done' && chunk.refusal) {
+          pendingRunError = handleContentPart({
+            type: 'refusal',
+            refusal: chunk.refusal,
+          })
+          continue
+        }
+
         if (pendingRunError) {
           if (
             chunk.type === 'response.completed' ||

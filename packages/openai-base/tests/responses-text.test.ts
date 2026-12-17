@@ -2914,6 +2914,75 @@ describe('OpenAIBaseResponsesTextAdapter', () => {
       },
     )
 
+    // OpenAI streams a refusal into a part that opens empty, as the SDK's
+    // own accumulator test does: openai-node tests/lib/ResponseAccumulator.test.ts.
+    it.each([
+      ['with', true],
+      ['without', false],
+    ])(
+      'reports the words of a streamed refusal %s content_part.done',
+      async (_label, withPartDone) => {
+        const refusal = 'I cannot help with that'
+        const ids = { item_id: 'msg_1', output_index: 0, content_index: 0 }
+        setupMockResponsesClient([
+          {
+            type: 'response.created',
+            response: { id: 'resp-123', model: 'test-model' },
+          },
+          {
+            type: 'response.content_part.added',
+            ...ids,
+            part: { type: 'refusal', refusal: '' },
+          },
+          { type: 'response.refusal.delta', ...ids, delta: 'I cannot ' },
+          {
+            type: 'response.refusal.delta',
+            ...ids,
+            delta: 'help with that',
+          },
+          { type: 'response.refusal.done', ...ids, refusal },
+          ...(withPartDone
+            ? [
+                {
+                  type: 'response.content_part.done',
+                  ...ids,
+                  part: { type: 'refusal', refusal },
+                },
+              ]
+            : []),
+          {
+            type: 'response.completed',
+            response: {
+              id: 'resp-123',
+              model: 'test-model',
+              status: 'completed',
+              output: [],
+              usage: { input_tokens: 11, output_tokens: 3, total_tokens: 14 },
+            },
+          },
+        ])
+        const adapter = new TestResponsesAdapter(testConfig, 'test-model')
+        const chunks: Array<AdapterYieldChunk> = []
+        for await (const chunk of adapter.chatStream({
+          threadId: 'thread-1',
+          logger: testLogger,
+          model: 'test-model',
+          messages: [{ role: 'user', content: 'Hello' }],
+        })) {
+          chunks.push(chunk)
+        }
+
+        expect(chunks.filter((c) => c.type === 'RUN_ERROR')).toHaveLength(1)
+        expect(chunks.map((c) => c.type)).not.toContain('RUN_FINISHED')
+        expect(chunks.at(-1)).toMatchObject({
+          type: 'RUN_ERROR',
+          message: refusal,
+          code: 'refusal',
+          usage: { promptTokens: 11, completionTokens: 3, totalTokens: 14 },
+        })
+      },
+    )
+
     it('reports a caller abort during a held refusal as an abort', async () => {
       mockResponsesCreate = vi.fn().mockResolvedValue(
         (async function* () {
