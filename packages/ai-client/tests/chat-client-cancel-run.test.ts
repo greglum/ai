@@ -2,6 +2,7 @@ import { describe, expect, it, vi } from 'vitest'
 import { ChatClient } from '../src/chat-client'
 import {
   fetchHttpStream,
+  fetchJson,
   fetchServerSentEvents,
 } from '../src/connection-adapters'
 
@@ -36,6 +37,7 @@ describe('ChatClient.stop() with cancelUrl', () => {
   it.each([
     ['fetchServerSentEvents', fetchServerSentEvents],
     ['fetchHttpStream', fetchHttpStream],
+    ['fetchJson', fetchJson],
   ] as const)('%s posts { runId, threadId } to cancelUrl', async (_, make) => {
     const { fetchClient, chatSignals, cancels } = fakeFetch()
     const client = new ChatClient({
@@ -69,6 +71,21 @@ describe('ChatClient.stop() with cancelUrl', () => {
     const client = new ChatClient({
       threadId: 'thread-1',
       connection: fetchServerSentEvents('/api/chat', () => ({
+        fetchClient,
+        cancelUrl: () => '/api/chat/cancel',
+      })),
+    })
+    void client.sendMessage('hi')
+    await vi.waitFor(() => expect(chatSignals).toHaveLength(1))
+    client.stop()
+    await vi.waitFor(() => expect(cancels).toHaveLength(1))
+  })
+
+  it('fetchJson reads cancelUrl from an options function', async () => {
+    const { fetchClient, chatSignals, cancels } = fakeFetch()
+    const client = new ChatClient({
+      threadId: 'thread-1',
+      connection: fetchJson('/api/chat', () => ({
         fetchClient,
         cancelUrl: () => '/api/chat/cancel',
       })),
@@ -115,6 +132,18 @@ describe('ChatClient.stop() with cancelUrl', () => {
   it('without cancelUrl, stop() sends no extra request', async () => {
     const { fetchClient, chatSignals } = fakeFetch()
     const connection = fetchServerSentEvents('/api/chat', { fetchClient })
+    expect(connection.cancelRun).toBeUndefined()
+    const client = new ChatClient({ threadId: 'thread-1', connection })
+    void client.sendMessage('hi')
+    await vi.waitFor(() => expect(chatSignals).toHaveLength(1))
+    client.stop()
+    await new Promise((resolve) => setTimeout(resolve, 10))
+    expect(fetchClient).toHaveBeenCalledTimes(1)
+  })
+
+  it('fetchJson without cancelUrl keeps cancelRun undefined and sends no extra request', async () => {
+    const { fetchClient, chatSignals } = fakeFetch()
+    const connection = fetchJson('/api/chat', { fetchClient })
     expect(connection.cancelRun).toBeUndefined()
     const client = new ChatClient({ threadId: 'thread-1', connection })
     void client.sendMessage('hi')
