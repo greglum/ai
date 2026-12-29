@@ -144,178 +144,193 @@ export async function* processConverseStream(
     }
   }
 
-  for await (const ev of stream) {
-    yield* ensureRunStarted()
-
-    // Surface in-band server/throttle/validation errors instead of dropping them.
-    throwIfConverseStreamError(ev)
-
-    // messageStart carries only the role; no AG-UI event maps to it.
-    if ('messageStart' in ev) continue
-
-    if ('contentBlockStart' in ev) {
-      const start = ev.contentBlockStart
-      const toolUse = start?.start?.toolUse
-      if (start && toolUse) {
-        yield* closeReasoning()
-        const id = toolUse.toolUseId ?? newMessageId()
-        const name = toolUse.name ?? ''
-        const index = start.contentBlockIndex ?? 0
-        toolCallsByIndex.set(index, {
-          id,
-          name,
-          started: true,
-          arguments: '',
-        })
-        yield {
-          type: EventType.TOOL_CALL_START,
-          toolCallId: id,
-          toolCallName: name,
-          timestamp: Date.now(),
-          index,
-        }
-      }
-      continue
+  function* closeTextMessage(): Generator<AdapterYieldChunk> {
+    if (!hasEmittedTextMessageStart) return
+    yield {
+      type: EventType.TEXT_MESSAGE_END,
+      messageId,
+      timestamp: Date.now(),
     }
+  }
 
-    if ('contentBlockDelta' in ev) {
-      const block = ev.contentBlockDelta
-      const delta = block?.delta
-      const index = block?.contentBlockIndex ?? 0
+  try {
+    for await (const ev of stream) {
+      yield* ensureRunStarted()
 
-      // Tool-call argument fragments (partial JSON).
-      if (delta && 'toolUse' in delta && delta.toolUse?.input !== undefined) {
-        const toolCall = toolCallsByIndex.get(index)
-        if (toolCall?.started) {
-          toolCall.arguments += delta.toolUse.input
+      // Surface in-band server/throttle/validation errors instead of dropping them.
+      throwIfConverseStreamError(ev)
+
+      // messageStart carries only the role; no AG-UI event maps to it.
+      if ('messageStart' in ev) continue
+
+      if ('contentBlockStart' in ev) {
+        const start = ev.contentBlockStart
+        const toolUse = start?.start?.toolUse
+        if (start && toolUse) {
+          yield* closeReasoning()
+          const id = toolUse.toolUseId ?? newMessageId()
+          const name = toolUse.name ?? ''
+          const index = start.contentBlockIndex ?? 0
+          toolCallsByIndex.set(index, {
+            id,
+            name,
+            started: true,
+            arguments: '',
+          })
           yield {
-            type: EventType.TOOL_CALL_ARGS,
-            toolCallId: toolCall.id,
+            type: EventType.TOOL_CALL_START,
+            toolCallId: id,
+            toolCallName: name,
             timestamp: Date.now(),
-            delta: delta.toolUse.input,
+            index,
           }
         }
         continue
       }
 
-      if (delta && 'reasoningContent' in delta && delta.reasoningContent) {
-        const fragment = delta.reasoningContent
-        let reasoning = reasoningByIndex.get(index)
-        if (!reasoning) {
-          const redacted =
+      if ('contentBlockDelta' in ev) {
+        const block = ev.contentBlockDelta
+        const delta = block?.delta
+        const index = block?.contentBlockIndex ?? 0
+
+        // Tool-call argument fragments (partial JSON).
+        if (delta && 'toolUse' in delta && delta.toolUse?.input !== undefined) {
+          const toolCall = toolCallsByIndex.get(index)
+          if (toolCall?.started) {
+            toolCall.arguments += delta.toolUse.input
+            yield {
+              type: EventType.TOOL_CALL_ARGS,
+              toolCallId: toolCall.id,
+              timestamp: Date.now(),
+              delta: delta.toolUse.input,
+            }
+          }
+          continue
+        }
+
+        if (delta && 'reasoningContent' in delta && delta.reasoningContent) {
+          const fragment = delta.reasoningContent
+          let reasoning = reasoningByIndex.get(index)
+          if (!reasoning) {
+            const redacted =
+              'redactedContent' in fragment &&
+              (fragment.redactedContent?.length ?? 0) > 0
+            reasoning = {
+              id: (redacted ? 'redacted_thinking-' : '') + newMessageId(),
+              signature: '',
+              bytes: [],
+              redacted,
+              closed: false,
+            }
+            reasoningByIndex.set(index, reasoning)
+            yield {
+              type: EventType.REASONING_MESSAGE_START,
+              messageId: reasoning.id,
+              role: 'reasoning',
+              timestamp: Date.now(),
+            }
+          }
+          if (
+            !reasoning.redacted &&
+            'text' in fragment &&
+            fragment.text !== undefined
+          ) {
+            yield {
+              type: EventType.REASONING_MESSAGE_CONTENT,
+              messageId: reasoning.id,
+              delta: fragment.text,
+              timestamp: Date.now(),
+            }
+          }
+          if (
+            !reasoning.redacted &&
+            'signature' in fragment &&
+            fragment.signature !== undefined
+          )
+            reasoning.signature += fragment.signature
+          if (
             'redactedContent' in fragment &&
-            (fragment.redactedContent?.length ?? 0) > 0
-          reasoning = {
-            id: (redacted ? 'redacted_thinking-' : '') + newMessageId(),
-            signature: '',
-            bytes: [],
-            redacted,
-            closed: false,
+            fragment.redactedContent &&
+            fragment.redactedContent.length > 0
+          ) {
+            if (!reasoning.redacted) reasoning.encrypted = undefined
+            reasoning.redacted = true
+            reasoning.signature = ''
+            reasoning.bytes.push(fragment.redactedContent)
+            yield* encryptedReasoning(index)
           }
-          reasoningByIndex.set(index, reasoning)
+          continue
+        }
+
+        // Text content.
+        if (delta && 'text' in delta && delta.text !== undefined) {
+          yield* closeReasoning()
+          if (!hasEmittedTextMessageStart) {
+            hasEmittedTextMessageStart = true
+            yield {
+              type: EventType.TEXT_MESSAGE_START,
+              messageId,
+              role: 'assistant',
+              timestamp: Date.now(),
+            }
+          }
+          accumulatedContent += delta.text
           yield {
-            type: EventType.REASONING_MESSAGE_START,
-            messageId: reasoning.id,
-            role: 'reasoning',
+            type: EventType.TEXT_MESSAGE_CONTENT,
+            messageId,
+            delta: delta.text,
+            content: accumulatedContent,
             timestamp: Date.now(),
           }
-        }
-        if (
-          !reasoning.redacted &&
-          'text' in fragment &&
-          fragment.text !== undefined
-        ) {
-          yield {
-            type: EventType.REASONING_MESSAGE_CONTENT,
-            messageId: reasoning.id,
-            delta: fragment.text,
-            timestamp: Date.now(),
-          }
-        }
-        if (
-          !reasoning.redacted &&
-          'signature' in fragment &&
-          fragment.signature !== undefined
-        )
-          reasoning.signature += fragment.signature
-        if (
-          'redactedContent' in fragment &&
-          fragment.redactedContent &&
-          fragment.redactedContent.length > 0
-        ) {
-          if (!reasoning.redacted) reasoning.encrypted = undefined
-          reasoning.redacted = true
-          reasoning.signature = ''
-          reasoning.bytes.push(fragment.redactedContent)
-          yield* encryptedReasoning(index)
         }
         continue
       }
 
-      // Text content.
-      if (delta && 'text' in delta && delta.text !== undefined) {
-        yield* closeReasoning()
-        if (!hasEmittedTextMessageStart) {
-          hasEmittedTextMessageStart = true
+      if ('contentBlockStop' in ev) {
+        const stopIndex = ev.contentBlockStop?.contentBlockIndex ?? 0
+        yield* closeReasoning(stopIndex)
+        const toolCall = toolCallsByIndex.get(stopIndex)
+        if (toolCall?.started) {
           yield {
-            type: EventType.TEXT_MESSAGE_START,
-            messageId,
-            role: 'assistant',
+            type: EventType.TOOL_CALL_END,
+            toolCallId: toolCall.id,
+            args: toolCall.arguments,
+            toolCallName: toolCall.name,
             timestamp: Date.now(),
           }
+          toolCallsByIndex.delete(stopIndex)
         }
-        accumulatedContent += delta.text
-        yield {
-          type: EventType.TEXT_MESSAGE_CONTENT,
-          messageId,
-          delta: delta.text,
-          content: accumulatedContent,
-          timestamp: Date.now(),
+        continue
+      }
+
+      if ('messageStop' in ev) {
+        const stopReason: string | undefined = ev.messageStop?.stopReason
+        contextWindowExceeded = stopReason === 'model_context_window_exceeded'
+        // Map Converse stopReason to AG-UI's narrower finishReason vocabulary.
+        finishReason =
+          stopReason === 'tool_use'
+            ? 'tool_calls'
+            : stopReason === 'max_tokens'
+              ? 'length'
+              : stopReason === 'content_filtered' ||
+                  stopReason === 'guardrail_intervened'
+                ? 'content_filter'
+                : 'stop'
+        continue
+      }
+
+      if ('metadata' in ev) {
+        const u = ev.metadata?.usage
+        if (u) {
+          usage = buildConverseUsage(u)
         }
+        continue
       }
-      continue
     }
-
-    if ('contentBlockStop' in ev) {
-      const stopIndex = ev.contentBlockStop?.contentBlockIndex ?? 0
-      yield* closeReasoning(stopIndex)
-      const toolCall = toolCallsByIndex.get(stopIndex)
-      if (toolCall?.started) {
-        yield {
-          type: EventType.TOOL_CALL_END,
-          toolCallId: toolCall.id,
-          args: toolCall.arguments,
-          toolCallName: toolCall.name,
-          timestamp: Date.now(),
-        }
-        toolCallsByIndex.delete(stopIndex)
-      }
-      continue
-    }
-
-    if ('messageStop' in ev) {
-      const stopReason: string | undefined = ev.messageStop?.stopReason
-      contextWindowExceeded = stopReason === 'model_context_window_exceeded'
-      // Map Converse stopReason to AG-UI's narrower finishReason vocabulary.
-      finishReason =
-        stopReason === 'tool_use'
-          ? 'tool_calls'
-          : stopReason === 'max_tokens'
-            ? 'length'
-            : stopReason === 'content_filtered' ||
-                stopReason === 'guardrail_intervened'
-              ? 'content_filter'
-              : 'stop'
-      continue
-    }
-
-    if ('metadata' in ev) {
-      const u = ev.metadata?.usage
-      if (u) {
-        usage = buildConverseUsage(u)
-      }
-      continue
-    }
+  } catch (error) {
+    yield* closeTextMessage()
+    yield* closeReasoning()
+    throw error
   }
 
   // Stream ended (possibly without any content) — still emit RUN_STARTED so
@@ -341,13 +356,7 @@ export async function* processConverseStream(
   }
 
   // Close the text message lifecycle if it was opened.
-  if (hasEmittedTextMessageStart) {
-    yield {
-      type: EventType.TEXT_MESSAGE_END,
-      messageId,
-      timestamp: Date.now(),
-    }
-  }
+  yield* closeTextMessage()
 
   // Close any reasoning lifecycle that text never closed.
   yield* closeReasoning()

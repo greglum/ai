@@ -537,6 +537,7 @@ export class BedrockConverseTextAdapter<
       }
 
       if (hasEmittedTextMessageStart) {
+        hasEmittedTextMessageStart = false
         yield {
           type: EventType.TEXT_MESSAGE_END,
           messageId,
@@ -679,6 +680,14 @@ export class BedrockConverseTextAdapter<
           model: chatOptions.model,
           timestamp: Date.now(),
           parentRunId: chatOptions.parentRunId,
+        }
+      }
+      if (hasEmittedTextMessageStart) {
+        yield {
+          type: EventType.TEXT_MESSAGE_END,
+          messageId,
+          model: chatOptions.model,
+          timestamp: Date.now(),
         }
       }
       const errorPayload = converseRunErrorPayload(
