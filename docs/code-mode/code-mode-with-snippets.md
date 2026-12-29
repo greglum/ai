@@ -243,7 +243,7 @@ Return value:
 
 On each request, `selectRelevantSnippets`:
 
-1. Takes the last 5 messages.
+1. Takes the last 5 messages. For array content, it joins nonblank text parts and sends `[non-text content]` only when the array has no text.
 2. Builds a catalog from the index: name, description, and the first usage hint of each snippet.
 3. Asks the adapter for a JSON array of matching snippet names, with at most `maxSnippetsInContext` names.
 4. Loads the full snippets for those names.

@@ -191,13 +191,9 @@ describe('selectRelevantSnippets', () => {
     expect(result).toEqual([])
   })
 
-  it('extracts text from TanStack AI TextPart content without emitting [non-text content] for mixed multimodal messages', async () => {
-    const snippet = makeSnippet({ name: 'github_prs' })
-    const storage = createMemorySnippetStorage([snippet])
-    chatMock.mockReturnValueOnce(streamChunks('["github_prs"]'))
-
-    const multimodalMessage: ModelMessage = {
-      role: 'user',
+  it.each([
+    {
+      label: 'mixed TextPart and image',
       content: [
         { type: 'text', content: 'List my open GitHub pull requests' },
         {
@@ -205,132 +201,78 @@ describe('selectRelevantSnippets', () => {
           source: { type: 'url', value: 'https://example.com/screenshot.png' },
         },
       ],
-    }
+      expected: 'user: List my open GitHub pull requests',
+    },
+    {
+      label: 'multiple TextPart items with blanks',
+      content: [
+        { type: 'text', content: '' },
+        { type: 'text', content: '   ' },
+        { type: 'text', content: 'First line' },
+        { type: 'text', content: 'second line' },
+      ],
+      expected: 'user: First line second line',
+    },
+    {
+      label: 'image-only array',
+      content: [
+        {
+          type: 'image',
+          source: { type: 'url', value: 'https://example.com/a.png' },
+        },
+        {
+          type: 'image',
+          source: { type: 'url', value: 'https://example.com/b.png' },
+        },
+      ],
+      expected: 'user: [non-text content]',
+    },
+    {
+      label: 'whitespace-only TextPart array',
+      content: [{ type: 'text', content: '   ' }],
+      expected: 'user: [non-text content]',
+    },
+    {
+      label: 'empty array',
+      content: [],
+      expected: 'user: ',
+    },
+    {
+      label: 'null content',
+      content: null,
+      expected: 'user: [complex content]',
+    },
+    {
+      label: 'legacy string and { text } parts',
+      content: [
+        'raw string part',
+        { type: 'text', text: 'legacy text part' },
+        {
+          type: 'image',
+          source: { type: 'url', value: 'https://example.com/c.png' },
+        },
+      ],
+      expected: 'user: raw string part legacy text part',
+    },
+  ])(
+    'formats recent context for $label',
+    async ({ content, expected }) => {
+      const storage = createMemorySnippetStorage([
+        makeSnippet({ name: 'github_prs' }),
+      ])
+      chatMock.mockReturnValueOnce(streamChunks('[]'))
 
-    const result = await selectRelevantSnippets({
-      threadId: 'thread-1',
-      adapter: dummyAdapter,
-      messages: [multimodalMessage],
-      snippetIndex: await storage.loadIndex(),
-      maxSnippets: 5,
-      storage,
-    })
+      await selectRelevantSnippets({
+        threadId: 'thread-1',
+        adapter: dummyAdapter,
+        messages: [{ role: 'user', content } as unknown as ModelMessage],
+        snippetIndex: await storage.loadIndex(),
+        maxSnippets: 5,
+        storage,
+      })
 
-    expect(result.map((s) => s.name)).toEqual(['github_prs'])
-    const promptSent = String(chatMock.mock.lastCall![0].messages[0].content)
-    expect(promptSent).toContain('user: List my open GitHub pull requests\n---')
-    expect(promptSent).not.toContain('[non-text content]')
-  })
-
-  it('joins multiple TextPart items and ignores empty or whitespace-only text parts', async () => {
-    const snippet = makeSnippet({ name: 'github_prs' })
-    const storage = createMemorySnippetStorage([snippet])
-    chatMock.mockReturnValueOnce(streamChunks('["github_prs"]'))
-
-    const messages: Array<ModelMessage> = [
-      {
-        role: 'user',
-        content: [
-          { type: 'text', content: '   ' },
-          { type: 'text', content: 'Check PR #42' },
-          { type: 'text', content: '' },
-          { type: 'text', content: 'for failing tests' },
-        ],
-      },
-      {
-        role: 'assistant',
-        content: 'Looking up PR #42 now.',
-      },
-    ]
-
-    await selectRelevantSnippets({
-      threadId: 'thread-1',
-      adapter: dummyAdapter,
-      messages,
-      snippetIndex: await storage.loadIndex(),
-      maxSnippets: 5,
-      storage,
-    })
-
-    const promptSent = String(chatMock.mock.lastCall![0].messages[0].content)
-    expect(promptSent).toContain(
-      'user: Check PR #42 for failing tests\nassistant: Looking up PR #42 now.\n---',
-    )
-  })
-
-  it('falls back to [non-text content] for image-only or whitespace-only multimodal messages', async () => {
-    const snippet = makeSnippet({ name: 'github_prs' })
-    const storage = createMemorySnippetStorage([snippet])
-    chatMock.mockReturnValueOnce(streamChunks('[]'))
-
-    const messages: Array<ModelMessage> = [
-      {
-        role: 'user',
-        content: [
-          {
-            type: 'image',
-            source: {
-              type: 'url',
-              value: 'https://example.com/only-image.png',
-            },
-          },
-        ],
-      },
-      {
-        role: 'user',
-        content: [
-          { type: 'text', content: '   ' },
-          {
-            type: 'image',
-            source: { type: 'url', value: 'https://example.com/another.png' },
-          },
-        ],
-      },
-      {
-        role: 'assistant',
-        content: null,
-      },
-      {
-        role: 'user',
-        content: [],
-      },
-    ]
-
-    await selectRelevantSnippets({
-      threadId: 'thread-1',
-      adapter: dummyAdapter,
-      messages,
-      snippetIndex: await storage.loadIndex(),
-      maxSnippets: 5,
-      storage,
-    })
-
-    const promptSent = String(chatMock.mock.lastCall![0].messages[0].content)
-    expect(promptSent).toContain(
-      'user: [non-text content]\nuser: [non-text content]\nassistant: [complex content]\nuser: \n---',
-    )
-  })
-
-  it('preserves compatibility with legacy { text } content parts and string array items', async () => {
-    const snippet = makeSnippet({ name: 'github_prs' })
-    const storage = createMemorySnippetStorage([snippet])
-    chatMock.mockReturnValueOnce(streamChunks('["github_prs"]'))
-
-    const legacyMessage = {
-      role: 'user',
-      content: ['raw string part', { type: 'text', text: 'legacy text part' }],
-    } as unknown as ModelMessage
-
-    await selectRelevantSnippets({
-      threadId: 'thread-1',
-      adapter: dummyAdapter,
-      messages: [legacyMessage],
-      snippetIndex: await storage.loadIndex(),
-      maxSnippets: 5,
-      storage,
-    })
-
-    const promptSent = String(chatMock.mock.lastCall![0].messages[0].content)
-    expect(promptSent).toContain('user: raw string part legacy text part\n---')
-  })
+      const promptSent = String(chatMock.mock.lastCall![0].messages[0].content)
+      expect(promptSent).toContain(`${expected}\n---`)
+    },
+  )
 })
