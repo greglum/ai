@@ -59,14 +59,30 @@ export async function selectRelevantSnippets({
         content = m.content
       } else if (Array.isArray(m.content)) {
         // Handle content parts (text, images, etc.)
-        content = m.content
+        const textParts = m.content
           .map((part: unknown) => {
             if (typeof part === 'string') return part
-            if (part && typeof part === 'object' && 'text' in part)
-              return (part as { text: string }).text
-            return '[non-text content]'
+            if (!part || typeof part !== 'object') return ''
+            if (
+              'type' in part &&
+              part.type === 'text' &&
+              'content' in part &&
+              typeof part.content === 'string'
+            ) {
+              return part.content
+            }
+            if ('text' in part && typeof part.text === 'string') {
+              return part.text
+            }
+            return ''
           })
-          .join(' ')
+          .filter((text) => text.trim().length > 0)
+        content =
+          textParts.length > 0
+            ? textParts.join(' ')
+            : m.content.length > 0
+              ? '[non-text content]'
+              : ''
       } else {
         content = '[complex content]'
       }
