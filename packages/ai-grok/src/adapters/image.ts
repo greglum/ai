@@ -7,6 +7,7 @@ import { BaseImageAdapter } from '@tanstack/ai/adapters'
 import { toRunErrorPayload } from '@tanstack/ai/adapter-internals'
 import { buildImagesUsage, createOpenAIClient } from '@tanstack/openai-base'
 import { generateId } from '@tanstack/ai-utils'
+import { mergeHeaders, mergeSdkHeaders } from '@tanstack/ai-utils/http'
 import { getGrokApiKeyFromEnv, withGrokDefaults } from '../utils/client'
 import {
   isGrokImagineImageModel,
@@ -87,6 +88,26 @@ interface GrokImageEditResponse {
     b64_json?: string | null
     mime_type?: string
   }>
+}
+
+function buildEditHeaders(
+  defaults: GrokClientConfig['defaultHeaders'],
+  apiKey: string,
+): Headers {
+  const required = {
+    'Content-Type': 'application/json',
+    Authorization: `Bearer ${apiKey}`,
+  }
+  if (!defaults) return new Headers(required)
+  if (Symbol.iterator in defaults) {
+    return mergeHeaders(mergeSdkHeaders([...defaults]), required)
+  }
+  if ('nulls' in defaults && defaults.nulls instanceof Set) {
+    return mergeHeaders(mergeSdkHeaders(defaults), required)
+  }
+  // Each record key replaces earlier case variants. Repeated tuples append.
+  const sources = Object.entries(defaults).map(([k, v]) => ({ [k]: v }))
+  return mergeHeaders(mergeSdkHeaders(...sources), required)
 }
 
 /**
@@ -271,22 +292,28 @@ export class GrokImageAdapter<
         { provider: this.name, model },
       )
 
-      const response = await fetch(
+      // workerd's fetch must be invoked with this === globalThis
+      const fetchFn =
+        this.clientConfig.fetch ?? globalThis.fetch.bind(globalThis)
+      const response = await fetchFn(
         `${this.clientConfig.baseURL}/images/edits`,
         {
           method: 'POST',
-          headers: {
-            'Content-Type': 'application/json',
-            Authorization: `Bearer ${this.clientConfig.apiKey}`,
-          },
+          headers: buildEditHeaders(
+            this.clientConfig.defaultHeaders,
+            this.clientConfig.apiKey,
+          ),
           body: JSON.stringify(request),
           signal: options.abortSignal,
         },
       )
       if (!response.ok) {
         const body = await response.text()
-        throw new Error(
-          `grok: image edit request failed (${response.status} ${response.statusText}): ${body}`,
+        throw Object.assign(
+          new Error(
+            `grok: image edit request failed (${response.status} ${response.statusText}): ${body}`,
+          ),
+          { status: response.status },
         )
       }
 

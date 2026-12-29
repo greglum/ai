@@ -404,6 +404,12 @@ const result = await generateImage({
 
 The servers of xAI fetch URL sources, so the URLs must be public. For a private image, use a `data` source.
 
+Edit requests use these transport and error rules:
+
+- `config.fetch`: sends the edit request. If you omit `config.fetch`, the adapter calls `globalThis.fetch` at request time.
+- `config.defaultHeaders`: merges headers into each edit request and clears any header with a `null` value. The adapter always sets `Authorization` and `Content-Type` (`application/json`).
+- Non-2xx responses: `generateImage()` throws an `Error` with a numeric `status` property. If you pass `stream: true`, `generateImage()` emits a `RUN_ERROR` chunk where `code` is the HTTP status as a string.
+
 ### Video options
 
 #### Sizes
