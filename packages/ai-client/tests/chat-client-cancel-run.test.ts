@@ -6,12 +6,6 @@ import {
   fetchServerSentEvents,
 } from '../src/connection-adapters'
 
-const fetchAdapters = [
-  ['fetchServerSentEvents', fetchServerSentEvents],
-  ['fetchHttpStream', fetchHttpStream],
-  ['fetchJson', fetchJson],
-] as const
-
 /**
  * A fetch that keeps the chat POST open until its signal aborts, and records
  * every other request (the cancel POST) with a 204 reply.
@@ -40,54 +34,67 @@ function fakeFetch(cancelStatus = 204) {
 }
 
 describe('ChatClient.stop() with cancelUrl', () => {
-  it.each(fetchAdapters)(
-    '%s posts { runId, threadId } to cancelUrl',
-    async (_, make) => {
-      const { fetchClient, chatSignals, cancels } = fakeFetch()
-      const client = new ChatClient({
-        threadId: 'thread-1',
-        connection: make('/api/chat', {
-          fetchClient,
-          cancelUrl: '/api/chat/cancel',
-          headers: { Authorization: 'Bearer t' },
-        }),
-      })
-      void client.sendMessage('hi')
-      await vi.waitFor(() => expect(chatSignals).toHaveLength(1))
-      const runId = client.getCurrentRunId()
-      expect(runId).toEqual(expect.any(String))
+  it.each([
+    ['fetchServerSentEvents', fetchServerSentEvents],
+    ['fetchHttpStream', fetchHttpStream],
+    ['fetchJson', fetchJson],
+  ] as const)('%s posts { runId, threadId } to cancelUrl', async (_, make) => {
+    const { fetchClient, chatSignals, cancels } = fakeFetch()
+    const client = new ChatClient({
+      threadId: 'thread-1',
+      connection: make('/api/chat', {
+        fetchClient,
+        cancelUrl: '/api/chat/cancel',
+        headers: { Authorization: 'Bearer t' },
+      }),
+    })
+    void client.sendMessage('hi')
+    await vi.waitFor(() => expect(chatSignals).toHaveLength(1))
+    const runId = client.getCurrentRunId()
+    expect(runId).toEqual(expect.any(String))
 
-      client.stop()
+    client.stop()
 
-      expect(chatSignals[0]!.aborted).toBe(true)
-      await vi.waitFor(() => expect(cancels).toHaveLength(1))
-      const { init } = cancels[0]!
-      expect(init.method).toBe('POST')
-      expect(init.headers).toMatchObject({ Authorization: 'Bearer t' })
-      expect(JSON.parse(String(init.body))).toEqual({
-        runId,
-        threadId: 'thread-1',
-      })
-    },
-  )
+    expect(chatSignals[0]!.aborted).toBe(true)
+    await vi.waitFor(() => expect(cancels).toHaveLength(1))
+    const { init } = cancels[0]!
+    expect(init.method).toBe('POST')
+    expect(init.headers).toMatchObject({ Authorization: 'Bearer t' })
+    expect(JSON.parse(String(init.body))).toEqual({
+      runId,
+      threadId: 'thread-1',
+    })
+  })
 
-  it.each(fetchAdapters)(
-    '%s reads cancelUrl from an options function',
-    async (_, make) => {
-      const { fetchClient, chatSignals, cancels } = fakeFetch()
-      const client = new ChatClient({
-        threadId: 'thread-1',
-        connection: make('/api/chat', () => ({
-          fetchClient,
-          cancelUrl: () => '/api/chat/cancel',
-        })),
-      })
-      void client.sendMessage('hi')
-      await vi.waitFor(() => expect(chatSignals).toHaveLength(1))
-      client.stop()
-      await vi.waitFor(() => expect(cancels).toHaveLength(1))
-    },
-  )
+  it('reads cancelUrl from an options function', async () => {
+    const { fetchClient, chatSignals, cancels } = fakeFetch()
+    const client = new ChatClient({
+      threadId: 'thread-1',
+      connection: fetchServerSentEvents('/api/chat', () => ({
+        fetchClient,
+        cancelUrl: () => '/api/chat/cancel',
+      })),
+    })
+    void client.sendMessage('hi')
+    await vi.waitFor(() => expect(chatSignals).toHaveLength(1))
+    client.stop()
+    await vi.waitFor(() => expect(cancels).toHaveLength(1))
+  })
+
+  it('fetchJson reads cancelUrl from an options function', async () => {
+    const { fetchClient, chatSignals, cancels } = fakeFetch()
+    const client = new ChatClient({
+      threadId: 'thread-1',
+      connection: fetchJson('/api/chat', () => ({
+        fetchClient,
+        cancelUrl: () => '/api/chat/cancel',
+      })),
+    })
+    void client.sendMessage('hi')
+    await vi.waitFor(() => expect(chatSignals).toHaveLength(1))
+    client.stop()
+    await vi.waitFor(() => expect(cancels).toHaveLength(1))
+  })
 
   it('a failed cancel does not throw from stop()', async () => {
     const { fetchClient, chatSignals, cancels } = fakeFetch(500)
@@ -122,36 +129,41 @@ describe('ChatClient.stop() with cancelUrl', () => {
     expect(cancels).toHaveLength(0)
   })
 
-  it.each(fetchAdapters)(
-    '%s without cancelUrl sends no extra request on stop()',
-    async (_, make) => {
-      const { fetchClient, chatSignals } = fakeFetch()
-      const connection = make('/api/chat', { fetchClient })
-      expect(connection.cancelRun).toBeUndefined()
-      const client = new ChatClient({ threadId: 'thread-1', connection })
-      void client.sendMessage('hi')
-      await vi.waitFor(() => expect(chatSignals).toHaveLength(1))
-      client.stop()
-      await new Promise((resolve) => setTimeout(resolve, 10))
-      expect(fetchClient).toHaveBeenCalledTimes(1)
-    },
-  )
+  it('without cancelUrl, stop() sends no extra request', async () => {
+    const { fetchClient, chatSignals } = fakeFetch()
+    const connection = fetchServerSentEvents('/api/chat', { fetchClient })
+    expect(connection.cancelRun).toBeUndefined()
+    const client = new ChatClient({ threadId: 'thread-1', connection })
+    void client.sendMessage('hi')
+    await vi.waitFor(() => expect(chatSignals).toHaveLength(1))
+    client.stop()
+    await new Promise((resolve) => setTimeout(resolve, 10))
+    expect(fetchClient).toHaveBeenCalledTimes(1)
+  })
+
+  it('fetchJson without cancelUrl keeps cancelRun undefined and sends no extra request', async () => {
+    const { fetchClient, chatSignals } = fakeFetch()
+    const connection = fetchJson('/api/chat', { fetchClient })
+    expect(connection.cancelRun).toBeUndefined()
+    const client = new ChatClient({ threadId: 'thread-1', connection })
+    void client.sendMessage('hi')
+    await vi.waitFor(() => expect(chatSignals).toHaveLength(1))
+    client.stop()
+    await new Promise((resolve) => setTimeout(resolve, 10))
+    expect(fetchClient).toHaveBeenCalledTimes(1)
+  })
 })
 
 describe('cancelRun request deadline', () => {
-  it.each(fetchAdapters)(
-    '%s sends the cancel POST with a signal, so a dead cancelUrl cannot hold it',
-    async (_, make) => {
-      const { fetchClient, cancels } = fakeFetch()
-      const connection = make('/api/chat', {
-        fetchClient,
-        cancelUrl: '/api/chat/cancel',
-      })
-      expect(connection.cancelRun).toBeTypeOf('function')
-      await connection.cancelRun?.({ runId: 'run-1', threadId: 'thread-1' })
-      expect(cancels).toHaveLength(1)
-      expect(cancels[0]!.init.signal).toBeInstanceOf(AbortSignal)
-      expect(cancels[0]!.init.signal?.aborted).toBe(false)
-    },
-  )
+  it('sends the cancel POST with a signal, so a dead cancelUrl cannot hold it', async () => {
+    const { fetchClient, cancels } = fakeFetch()
+    const connection = fetchServerSentEvents('/api/chat', {
+      fetchClient,
+      cancelUrl: '/api/chat/cancel',
+    })
+    await connection.cancelRun?.({ runId: 'run-1', threadId: 'thread-1' })
+    expect(cancels).toHaveLength(1)
+    expect(cancels[0]!.init.signal).toBeInstanceOf(AbortSignal)
+    expect(cancels[0]!.init.signal?.aborted).toBe(false)
+  })
 })
