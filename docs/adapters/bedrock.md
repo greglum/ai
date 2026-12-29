@@ -120,6 +120,8 @@ export async function POST(request: Request) {
 
 `bedrockText` uses the Converse API by default. Converse reaches the full chat catalog of Bedrock. For the other two APIs, see [Choose the API](#choose-the-api).
 
+If a Converse stream fails mid-stream, the adapter closes open text (`TEXT_MESSAGE_END`) and reasoning (`REASONING_MESSAGE_END` and `REASONING_END`) messages before `RUN_ERROR`. Structured output also closes its open text message before `RUN_ERROR`. A message end event can precede a failed run.
+
 ## 4. Render the chat
 
 The client is the same for every provider. Point `useChat` at your route:
