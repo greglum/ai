@@ -190,4 +190,89 @@ describe('selectRelevantSnippets', () => {
     })
     expect(result).toEqual([])
   })
+
+  it.each([
+    {
+      label: 'mixed TextPart and image',
+      content: [
+        { type: 'text', content: 'List my open GitHub pull requests' },
+        {
+          type: 'image',
+          source: { type: 'url', value: 'https://example.com/screenshot.png' },
+        },
+      ],
+      expected: 'user: List my open GitHub pull requests',
+    },
+    {
+      label: 'multiple TextPart items with blanks',
+      content: [
+        { type: 'text', content: '' },
+        { type: 'text', content: '   ' },
+        { type: 'text', content: 'First line' },
+        { type: 'text', content: 'second line' },
+      ],
+      expected: 'user: First line second line',
+    },
+    {
+      label: 'image-only array',
+      content: [
+        {
+          type: 'image',
+          source: { type: 'url', value: 'https://example.com/a.png' },
+        },
+        {
+          type: 'image',
+          source: { type: 'url', value: 'https://example.com/b.png' },
+        },
+      ],
+      expected: 'user: [non-text content]',
+    },
+    {
+      label: 'whitespace-only TextPart array',
+      content: [{ type: 'text', content: '   ' }],
+      expected: 'user: [non-text content]',
+    },
+    {
+      label: 'empty array',
+      content: [],
+      expected: 'user: ',
+    },
+    {
+      label: 'null content',
+      content: null,
+      expected: 'user: [complex content]',
+    },
+    {
+      label: 'legacy string and { text } parts',
+      content: [
+        'raw string part',
+        { type: 'text', text: 'legacy text part' },
+        {
+          type: 'image',
+          source: { type: 'url', value: 'https://example.com/c.png' },
+        },
+      ],
+      expected: 'user: raw string part legacy text part',
+    },
+  ])(
+    'formats recent context for $label',
+    async ({ content, expected }) => {
+      const storage = createMemorySnippetStorage([
+        makeSnippet({ name: 'github_prs' }),
+      ])
+      chatMock.mockReturnValueOnce(streamChunks('[]'))
+
+      await selectRelevantSnippets({
+        threadId: 'thread-1',
+        adapter: dummyAdapter,
+        messages: [{ role: 'user', content } as unknown as ModelMessage],
+        snippetIndex: await storage.loadIndex(),
+        maxSnippets: 5,
+        storage,
+      })
+
+      const promptSent = String(chatMock.mock.lastCall![0].messages[0].content)
+      expect(promptSent).toContain(`${expected}\n---`)
+    },
+  )
 })
